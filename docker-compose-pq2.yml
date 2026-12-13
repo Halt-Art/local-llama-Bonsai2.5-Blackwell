@@ -1,0 +1,222 @@
+name: local-llama-bonsai-pq2-v2
+
+services:
+  llama-server:
+    build:
+      context: .
+      args:
+        LLAMA_REPO: "${LLAMA_REPO:-https://github.com/PrismML-Eng/llama.cpp.git}"
+        LLAMA_REF: "${LLAMA_REF:-prism-b12220-41c86f7}"
+        CUDA_ARCH: "${CUDA_ARCH:-120a-real}"
+        CUDA_VERSION: "${CUDA_VERSION:-12.8}"
+        PARALLEL_JOBS: "${PARALLEL_JOBS:-4}"
+      dockerfile_inline: |
+        ARG CUDA_VERSION=12.8
+        FROM nvidia/cuda:${CUDA_VERSION}.1-devel-ubuntu22.04 AS build
+        ARG LLAMA_REPO
+        ARG LLAMA_REF
+        ARG CUDA_ARCH
+        ARG PARALLEL_JOBS
+        RUN apt-get update && apt-get install -y --no-install-recommends \
+            git cmake ninja-build build-essential ca-certificates \
+            libcurl4-openssl-dev pkg-config \
+            && rm -rf /var/lib/apt/lists/*
+        WORKDIR /src
+        RUN git clone --depth 1 --recurse-submodules --shallow-submodules \
+            --branch "${LLAMA_REF}" "${LLAMA_REPO}" llama.cpp
+        WORKDIR /src/llama.cpp
+        RUN apt-get update && apt-get install -y --no-install-recommends \
+            python3 python3-pip \
+            && rm -rf /var/lib/apt/lists/* \
+            && pip3 install --no-cache-dir "cmake>=3.30"
+        RUN ln -sf /usr/local/cuda/lib64/stubs/libcuda.so /usr/local/cuda/lib64/stubs/libcuda.so.1 && \
+            rm -rf build/tools/ui/dist && \
+            cmake -B build -G Ninja \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DGGML_CUDA=ON \
+              -DCMAKE_CUDA_ARCHITECTURES="${CUDA_ARCH}" \
+              -DLLAMA_CURL=ON \
+              -DLLAMA_BUILD_UI=OFF \
+              -DLLAMA_USE_PREBUILT_UI=OFF \
+              -DCMAKE_EXE_LINKER_FLAGS="-L/usr/local/cuda/lib64/stubs -Wl,-rpath-link,/usr/local/cuda/lib64/stubs" \
+              -DCMAKE_SHARED_LINKER_FLAGS="-L/usr/local/cuda/lib64/stubs -Wl,-rpath-link,/usr/local/cuda/lib64/stubs" && \
+            cmake --build build -j"${PARALLEL_JOBS}" --target llama-server
+        FROM nvidia/cuda:${CUDA_VERSION}.1-runtime-ubuntu22.04
+        RUN apt-get update && apt-get install -y --no-install-recommends \
+            curl ca-certificates libgomp1 libcurl4 \
+            && rm -rf /var/lib/apt/lists/*
+        WORKDIR /app
+        COPY --from=build /src/llama.cpp/build /app/build
+        COPY templates/ /app/templates/
+        COPY scripts/docker-entrypoint.sh /app/entrypoint.sh
+        RUN chmod +x /app/entrypoint.sh
+        ENV LD_LIBRARY_PATH=/app/build/lib:/app/build/bin:/app/build/src:/app/build/ggml/src:/usr/local/cuda/lib64:/usr/local/lib:/usr/lib/x86_64-linux-gnu
+        ENTRYPOINT ["/app/entrypoint.sh"]
+    image: ${LLAMA_IMAGE:-local/prism-llama.cpp:server-cuda-bonsai25}
+    container_name: llama-server-pq2-v2
+    restart: unless-stopped
+    depends_on:
+      init-models:
+        condition: service_completed_successfully
+
+    command:
+      - --host
+      - "0.0.0.0"
+      - --port
+      - "8080"
+      - --model
+      - "${MODEL_PATH:-/models/bonsai25-27b-ptq10-mtp.gguf}"
+      - --alias
+      - "${MODEL_ALIAS:-bonsai-2.5-27b}"
+      - --ctx-size
+      - "${CTX_SIZE:-196608}"
+      - --n-gpu-layers
+      - "${GPU_LAYERS:-99}"
+      - --flash-attn
+      - "on"
+      - --cache-type-k
+      - "${CACHE_TYPE_K:-q4_0}"
+      - --cache-type-v
+      - "${CACHE_TYPE_V:-q4_0}"
+      - --parallel
+      - "1"
+      - --threads
+      - "8"
+      - --batch-size
+      - "${BATCH_SIZE:-512}"
+      - --ubatch-size
+      - "${UBATCH_SIZE:-128}"
+      - --predict
+      - "${MAX_TOKENS:-16384}"
+      - --context-shift
+      - --keep
+      - "${KEEP_TOKENS:-8192}"
+      - --metrics
+      - --temp
+      - "${TEMPERATURE:-0.7}"
+      - --top-p
+      - "${TOP_P:-0.95}"
+      - --top-k
+      - "${TOP_K:-20}"
+      - --min-p
+      - "${MIN_P:-0.0}"
+      - --presence-penalty
+      - "${PRESENCE_PENALTY:-0.0}"
+      - --repeat-penalty
+      - "${REPEAT_PENALTY:-1.0}"
+      - --frequency-penalty
+      - "${FREQUENCY_PENALTY:-0.0}"
+      - --reasoning-budget
+      - "${REASONING_BUDGET:-8192}"
+      - --jinja
+      - --chat-template-file
+      - "${CHAT_TEMPLATE:-/app/templates/chat_template.jinja}"
+      - --chat-template-kwargs
+      - "${CHAT_KWARGS:-{}}"
+      - --spec-type
+      - "draft-mtp"
+      - --spec-draft-n-min
+      - "${SPEC_N_MIN:-0}"
+      - --spec-draft-n-max
+      - "${SPEC_N_MAX:-2}"
+      - --spec-draft-p-min
+      - "${SPEC_P_MIN:-0.1}"
+      - --spec-draft-ngl
+      - "999"
+
+    ports:
+      - "${API_PORT:-8080}:8080"
+
+    volumes:
+      - llama_models:/models
+
+    environment:
+      CUDA_VISIBLE_DEVICES: "0"
+      LLAMA_CACHE: "/models/hf_cache"
+      LOAD_VISION: "${LOAD_VISION:-0}"
+      MMPROJ_PATH: "${MMPROJ_PATH:-/models/bonsai25-27b-mmproj-q8_0.gguf}"
+
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 20
+      start_period: 600s
+
+  init-models:
+    build:
+      context: .
+      dockerfile_inline: |
+        FROM python:3.11-slim
+        RUN pip install --no-cache-dir huggingface_hub
+    image: ${INIT_IMAGE:-local/prism-llama-init:py311-hf}
+    container_name: llama-init-pq2-v2
+    restart: "no"
+    working_dir: /models
+    volumes:
+      - llama_models:/models
+    environment:
+      MAIN_REPO: "${MAIN_REPO:-prism-ml/Ternary-Bonsai-2.5-27B-GGUF}"
+      MAIN_FILE: "${MAIN_FILE:-Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf}"
+      MODEL_PATH: "${MODEL_PATH:-/models/bonsai25-27b-ptq10-mtp.gguf}"
+      MMPROJ_FILE: "${MMPROJ_FILE:-Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf}"
+      MMPROJ_PATH: "${MMPROJ_PATH:-/models/bonsai25-27b-mmproj-q8_0.gguf}"
+      LOAD_VISION: "${LOAD_VISION:-0}"
+      HF_HOME: "/models/hf_cache"
+      HF_HUB_OFFLINE: "${HF_HUB_OFFLINE:-0}"
+    command:
+      - python
+      - -c
+      - |
+        import os, sys, shutil
+
+        def log(msg):
+            print(msg, flush=True)
+
+        def ensure(repo, fname, dest, tmp, min_gb):
+            if os.path.exists(dest):
+                log(f"=== already present: {dest}")
+            else:
+                offline = os.environ.get("HF_HUB_OFFLINE", "0").strip().lower() in ("1", "true")
+                if offline:
+                    log(f"!!! FATAL: {dest} missing and HF_HUB_OFFLINE=1")
+                    sys.exit(1)
+                from huggingface_hub import hf_hub_download
+                shutil.rmtree(tmp, ignore_errors=True)
+                log(f"=== downloading {repo} / {fname}")
+                try:
+                    path = hf_hub_download(repo_id=repo, filename=fname, local_dir=tmp)
+                except Exception as e:
+                    shutil.rmtree(tmp, ignore_errors=True)
+                    log(f"!!! FATAL: download failed {repo}/{fname}: {e}")
+                    sys.exit(1)
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                shutil.move(path, dest)
+                shutil.rmtree(tmp, ignore_errors=True)
+                log(f"=== saved: {dest}")
+            gb = os.path.getsize(dest) / 1e9
+            log(f"=== size {dest}: {gb:.2f} GB")
+            if gb < min_gb:
+                log("!!! FATAL: file too small, check MAIN_FILE / MMPROJ_FILE")
+                sys.exit(1)
+
+        repo = os.environ["MAIN_REPO"].strip()
+        ensure(repo, os.environ["MAIN_FILE"].strip(), os.environ["MODEL_PATH"].strip(), "/models/main_tmp", 5.0)
+
+        if os.environ.get("LOAD_VISION", "0").strip() == "1":
+            ensure(repo, os.environ["MMPROJ_FILE"].strip(), os.environ["MMPROJ_PATH"].strip(), "/models/mmproj_tmp", 0.3)
+
+        log("=== init-models: OK")
+
+volumes:
+  llama_models:
+    external: true
+    name: local-llama-bonsai2_llama_models
