@@ -187,7 +187,7 @@ curl http://localhost:8080/v1/models
 Verify the flags the server actually received:
 
 ```bash
-docker exec llama-server-pq2-v2 sh -c "tr '\\0' '\\n' < /proc/1/cmdline"
+docker exec llama-server-pq2-v2 sh -c "tr '\0' '\n' < /proc/1/cmdline"
 ```
 
 Watch logs in real time:
