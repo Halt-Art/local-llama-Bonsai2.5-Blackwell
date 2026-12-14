@@ -232,7 +232,7 @@ The script resolves the ref to an immutable commit, verifies the response really
 ## 🧠 Agent Harness Compatibility
 
 * ✅ Validated in multi-hour agentic sessions with **Goose** — MCP extensions, long agent loops, context compression, skill library
-* ✅ **Any OpenAI-compatible client** (`/v1/chat/completions`), but first remove the five Goose-only keys below
+* ✅ **Any OpenAI-compatible client** (`http://127.0.0.1:8080/v1`), but first remove the five Goose-only keys below
 
 **Important:** your agent harness must trigger context compression before the window fills. Recommended threshold: 65% of `CTX\_SIZE` (127,795 tokens at 196,608).
 
