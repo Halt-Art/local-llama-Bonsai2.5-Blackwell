@@ -47,6 +47,14 @@ Everything that was already proven — Goose prompt overrides, `CHAT\_KWARGS`, s
 |Inference Speed|\~90–160 t/s decode (MTP on)|
 |Agent client|Goose on a separate Windows 11 laptop, OpenAI-compatible API over LAN|
 
+Average generation throughput in tokens/s
+
+```
+# HELP llamacpp:predicted_tokens_seconds Average generation throughput in tokens/s
+# TYPE llamacpp:predicted_tokens_seconds gauge
+llamacpp:predicted_tokens_seconds 116.442
+```
+
 Roughly **4–6× the \~25 t/s** of the previous stack. This is not a like-for-like comparison — the GPU changed as well; the gain is the hardware, the `PTQ1\_0` kernels and MTP together. The rest of the host setup is unchanged.
 
 ## 🔄 What changed vs `local-llama-bonsai-pq2`
